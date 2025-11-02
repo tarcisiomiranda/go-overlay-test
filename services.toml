@@ -1,0 +1,77 @@
+# [
+#  go-overlay (process supervisor)
+#  -------------------------------
+#  This file defines services that go-overlay will manage inside the container.
+#  Required: the file must be named exactly `services.toml` and be located at
+#            `/services.toml` inside the container (default location read by go-overlay).
+#  How to use:
+#    - Each [[services]] block describes a service (name, command, args, workdir, etc.)
+#    - Use depends_on to define startup order
+#    - Use [services.wait_after] to add delays after a service becomes ready (seconds)
+#    - Useful runtime commands:
+#        go-overlay list
+#        go-overlay status
+#        go-overlay restart <service>
+#  Common fields:
+#    name       : service identifier
+#    command    : executable (on PATH or absolute path)
+#    args       : argument list
+#    workdir    : working directory (optional)
+#    enabled    : enable/disable service
+#    required   : if it fails, supervisor initiates shutdown
+#    depends_on : another service that must be ready first
+#
+#  Note: this is a functional example (MariaDB, FastAPI, Bun, Caddy).
+#        Feel free to adapt services below to your needs.
+# ]
+
+[timeouts]
+service_shutdown_timeout = 10
+global_shutdown_timeout = 30
+dependency_wait_timeout = 60
+
+# MariaDB Database
+[[services]]
+name = "mariadb"
+command = "/usr/local/bin/init-mariadb.sh"
+enabled = true
+required = true
+
+# FastAPI Backend
+[[services]]
+name = "fastapi-backend"
+command = "uvicorn"
+args = ["app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+workdir = "/app/backend"
+enabled = true
+required = true
+depends_on = "mariadb"
+
+[services.wait_after]
+mariadb = 6
+
+# Caddy Reverse Proxy
+[[services]]
+name = "caddy-proxy"
+command = "caddy"
+args = ["run", "--config", "/etc/caddy/Caddyfile"]
+enabled = true
+required = true
+depends_on = "bun-frontend"
+
+# Bun Frontend (using custom Bun server)
+[[services]]
+name = "bun-frontend"
+command = "/usr/local/bin/bun"
+args = ["/app/frontend/server.js"]
+workdir = "/app/frontend"
+enabled = true
+required = true
+depends_on = [
+    "fastapi-backend",
+    "mariadb",
+]
+
+[services.wait_after]
+fastapi-backend = 3
+mariadb = 5

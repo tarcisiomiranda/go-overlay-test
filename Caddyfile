@@ -1,0 +1,9 @@
+:8080 {
+  encode gzip
+
+  # Proxy API requests to FastAPI backend
+  reverse_proxy /api/* localhost:8000
+
+  # Proxy all other requests to Bun frontend
+  reverse_proxy localhost:3000
+}

@@ -1,0 +1,113 @@
+{
+  "version": 1,
+  "project": {
+    "name": "go-overlay-test",
+    "description": "Stack FastAPI + Bun + Caddy + MariaDB orchestrated by go-overlay"
+  },
+  "repository_layout": {
+    "dockerfiles": { "default": "Dockerfile", "alpine": "Dockerfile.alpine" },
+    "services_config": "services.toml",
+    "backend_entrypoint": "backend/app/main.py",
+    "mariadb_init_script": "init/init-mariadb.sh"
+  },
+  "requirements": [
+    "Configuration file must be named services.toml and be valid TOML (default path: /services.toml)",
+    "go-overlay binary must be installed by root during Docker build (ADD/COPY to /go-overlay and chmod +x)"
+  ],
+  "build": {
+    "default_variant": "ubuntu",
+    "variants": {
+      "ubuntu": { "dockerfile": "Dockerfile", "notes": "Uses apt; installs caddy, nodejs, python, mariadb, bun, pip deps." },
+      "alpine": { "dockerfile": "Dockerfile.alpine", "notes": "Uses apk and Python venv; formats Caddyfile; installs mariadb/bun." }
+    },
+    "make_targets": [
+      { "name": "build (ubuntu)", "cmd": "make build" },
+      { "name": "build-alpine", "cmd": "make build DOCKERFILE=Dockerfile.alpine" },
+      { "name": "build-ubuntu", "cmd": "make build-ubuntu" }
+    ],
+    "direct_commands": {
+      "podman_build_ubuntu": "podman build --layers -t go-overlay-stack-python -f Dockerfile .",
+      "podman_build_alpine": "podman build --layers -t go-overlay-stack-python -f Dockerfile.alpine ."
+    }
+  },
+  "runtime": {
+    "run_command": "make run",
+    "ports": { "proxy_http": 8080, "frontend": 3000, "backend": 8000, "mariadb": 3306 },
+    "volume_mounts": [ { "path": "/var/lib/mysql" } ],
+    "env_defaults": {
+      "DB_USER": "admin",
+      "DB_PASSWORD": "StrongPass",
+      "DB_NAME": "appdb",
+      "DB_HOST": "127.0.0.1",
+      "DB_PORT": "3306"
+    }
+  },
+  "services": [
+    {
+      "name": "mariadb",
+      "command": "/usr/local/bin/init-mariadb.sh",
+      "required": true,
+      "enabled": true,
+      "wait_after_seconds": 6,
+      "notes": "Creates/updates user admin/StrongPass and DB appdb; starts mysqld on 0.0.0.0:3306"
+    },
+    {
+      "name": "fastapi-backend",
+      "command": "uvicorn",
+      "args": ["app.main:app", "--host", "0.0.0.0", "--port", "8000"],
+      "workdir": "/app/backend",
+      "required": true,
+      "depends_on": ["mariadb"],
+      "wait_after_seconds": 3
+    },
+    {
+      "name": "bun-frontend",
+      "command": "/usr/local/bin/bun",
+      "args": ["/app/frontend/server.js"],
+      "workdir": "/app/frontend",
+      "required": true,
+      "depends_on": ["fastapi-backend", "mariadb"]
+    },
+    {
+      "name": "caddy-proxy",
+      "command": "caddy",
+      "args": ["run", "--config", "/etc/caddy/Caddyfile"],
+      "required": true,
+      "depends_on": ["bun-frontend"]
+    }
+  ],
+  "health_checks": {
+    "urls": {
+      "backend_health": "http://localhost:8000/api/health",
+      "backend_db_test": "http://localhost:8000/api/db-test",
+      "frontend": "http://localhost:3000",
+      "proxy": "http://localhost:8080"
+    },
+    "make_target": "make health"
+  },
+  "observability": {
+    "logs": { "follow_container": "make run", "tail": "make logs-tail" },
+    "go_overlay": { "list": "go-overlay list", "status": "go-overlay status", "restart_service": "go-overlay restart <service>" }
+  },
+  "troubleshooting": [
+    { "issue": "Access denied admin@localhost", "fix": "Init applies CREATE/ALTER/GRANT each run; if it persists, recreate /var/lib/mysql volume." },
+    { "issue": "Alpine connection refused", "fix": "mysqld starts with --bind-address=0.0.0.0 --port=3306 --skip-networking=0; respect waits." },
+    { "issue": "Caddyfile not formatted", "fix": "Dockerfiles run 'caddy fmt --overwrite' at build; if edited in runtime, run inside container." }
+  ],
+  "llm_steps": [
+    { "step": "Build chosen variant", "command": "make build (or make build DOCKERFILE=Dockerfile.alpine)" },
+    { "step": "Start stack", "command": "make run" },
+    { "step": "Validate", "commands": [
+      "curl -s http://localhost:8000/api/health",
+      "curl -s http://localhost:8000/api/db-test",
+      "curl -s -o /dev/null -w 'HTTP %{http_code}\\n' http://localhost:3000",
+      "curl -s -o /dev/null -w 'HTTP %{http_code}\\n' http://localhost:8080"
+    ] },
+    { "step": "Diagnostics", "commands": ["go-overlay list", "go-overlay status", "go-overlay restart mariadb"] }
+  ],
+  "notes": [
+    "Backend uses Peewee + PyMySQL; /api/db-test runs SELECT VERSION().",
+    "MariaDB persists at /var/lib/mysql (VOLUME). Password change may require volume reset.",
+    "Frontend on :3000 via Bun; Caddy on :8080."
+  ]
+}

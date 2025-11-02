@@ -1,0 +1,67 @@
+FROM alpine:latest
+
+RUN apk add --no-cache \
+    python3 \
+    py3-pip \
+    curl \
+    bash \
+    ca-certificates \
+    gpg \
+    gpg-agent \
+    && ln -sf python3 /usr/bin/python
+
+RUN apk add --no-cache caddy 2>/dev/null || \
+    (apk add --no-cache --repository=http://dl-cdn.alpinelinux.org/alpine/edge/community caddy 2>/dev/null || \
+     (curl -fsSL https://caddyserver.com/api/download/linux/amd64 -o /tmp/caddy && \
+      chmod +x /tmp/caddy && mv /tmp/caddy /usr/local/bin/caddy && \
+      mkdir -p /usr/bin && ln -sf /usr/local/bin/caddy /usr/bin/caddy))
+
+RUN apk add --no-cache nodejs npm
+
+RUN curl -fsSL https://bun.sh/install | bash && \
+    ln -s /root/.bun/bin/bun /usr/local/bin/bun
+
+RUN python3 -m venv /venv && \
+    /venv/bin/pip install --no-cache-dir fastapi uvicorn[standard] peewee pymysql scalar-fastapi
+ENV PATH="/venv/bin:$PATH"
+
+RUN mkdir -p /app/backend /app/frontend /etc/caddy /run/mysqld
+
+COPY backend/ /app/backend/
+COPY frontend/ /app/frontend/
+
+WORKDIR /app/frontend
+
+RUN bun install && bun run build && \
+    test -f /app/frontend/server.js || (echo "ERROR: server.js not found!" && exit 1)
+
+COPY Caddyfile /etc/caddy/Caddyfile
+RUN caddy fmt --overwrite /etc/caddy/Caddyfile || true
+
+RUN apk add --no-cache mariadb mariadb-client
+
+COPY init/init-mariadb.sh /usr/local/bin/init-mariadb.sh
+RUN chmod +x /usr/local/bin/init-mariadb.sh
+
+WORKDIR /app
+
+ENV PYTHONPATH=/app/backend
+
+EXPOSE 8080 3000 8000 3306
+
+VOLUME ["/var/lib/mysql"]
+
+# ------------------------------------------- GO OVERLAY (Process supervisor) -----------------------
+# go-overlay is the supervisor in this container. It reads /services.toml and:
+# - Starts services in the correct order (mariadb -> backend -> frontend -> caddy)
+# - Respects dependencies and wait delays (services.wait_after)
+# - Allows inspection and restart: `go-overlay list|status|restart <service>`
+# To adapt, replace the services.toml copied below with your own services.
+# - The binary is downloaded and installed by root during build; ensure it is executable (chmod +x)
+# ---------------------------------------------------------------------------------------------------
+ADD https://github.com/srelabz/go-overlay/releases/latest/download/go-overlay /go-overlay
+COPY services.toml /services.toml
+RUN chmod +x /go-overlay
+
+ENTRYPOINT ["/go-overlay"]
+# ---------------------------------------------------------------------------------------------------
